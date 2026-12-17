@@ -1,0 +1,22 @@
+name: Daily Maharashtra Mandi & Weather ETL
+on:
+  schedule:
+    - cron: '0 1 * * *'   # 01:00 UTC = 06:30 AM IST daily
+  workflow_dispatch:       # Allows manual 1-click run anytime
+
+jobs:
+  run-etl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run ETL Pipeline
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DATA_GOV_API_KEY: ${{ secrets.DATA_GOV_API_KEY }}
+        run: python app/etl/fetch_daily_data.py
