@@ -10,9 +10,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Checkout SHA-256 Repository
-        run: |
-         git clone --depth 1 https://x-access-token:${{ secrets.GITHUB_TOKEN }}@https://github.com{{ github.repository }}.git .
+      - name: Checkout Repository
+        uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
