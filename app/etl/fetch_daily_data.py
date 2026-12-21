@@ -18,6 +18,9 @@ DEFAULT_HEADERS = {
     "Accept": "application/json",
 }
 
+AGMARKNET_RESOURCE_URL = "https://data.gov.in"
+OPEN_METEO_FORECAST_URL = "https://open-meteo.com"
+
 COMMODITY_MAP = {
     "Coriander(Leaves)": "KOTHIMBIR",
     "Methi(Leaves)": "METHI",
@@ -46,12 +49,11 @@ MONITORED_BELTS = [
 
 
 async def fetch_agmarknet_maharashtra() -> list[dict]:
-    """Fetches daily APMC mandi prices & arrival tonnage from data.gov.in with WAF headers & deduplication."""
+    """Fetches daily APMC mandi prices & arrival tonnage from api.data.gov.in."""
     if not DATA_GOV_API_KEY:
         print("DATA_GOV_API_KEY missing — skipping live Agmarknet fetch.")
         return []
 
-    url = "https://data.gov.in"
     params = {
         "api-key": DATA_GOV_API_KEY,
         "format": "json",
@@ -63,20 +65,22 @@ async def fetch_agmarknet_maharashtra() -> list[dict]:
     async with httpx.AsyncClient(timeout=60.0, headers=DEFAULT_HEADERS) as client:
         for attempt in range(1, 4):
             try:
-                resp = await client.get(url, params=params)
+                resp = await client.get(AGMARKNET_RESOURCE_URL, params=params)
                 resp.raise_for_status()
                 records = resp.json().get("records", [])
                 if not records:
                     fallback_params = {**params}
                     fallback_params.pop("filters[state.keyword]", None)
                     fallback_params["filters[state]"] = "Maharashtra"
-                    resp = await client.get(url, params=fallback_params)
+                    resp = await client.get(AGMARKNET_RESOURCE_URL, params=fallback_params)
                     resp.raise_for_status()
                     records = resp.json().get("records", [])
                 break
             except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
                 print(f"Agmarknet timeout on attempt {attempt}/3 ({exc}), retrying...")
                 await asyncio.sleep(3)
+
+    print(f"Raw Maharashtra records fetched from Agmarknet: {len(records)}")
 
     cleaned_rows = []
     for r in records:
@@ -125,11 +129,10 @@ async def fetch_agmarknet_maharashtra() -> list[dict]:
 
 
 async def fetch_open_meteo_weather() -> list[dict]:
-    """Fetches 7-day forecast + weather shock flags via Open-Meteo with explicit headers."""
+    """Fetches 7-day forecast + weather shock flags from https://open-meteo.com."""
     weather_rows = []
     async with httpx.AsyncClient(timeout=30.0, headers=DEFAULT_HEADERS) as client:
         for belt in MONITORED_BELTS:
-            url = "https://open-meteo.com"
             params = {
                 "latitude": belt["lat"],
                 "longitude": belt["lon"],
@@ -137,7 +140,7 @@ async def fetch_open_meteo_weather() -> list[dict]:
                 "timezone": "Asia/Kolkata",
                 "forecast_days": 7,
             }
-            resp = await client.get(url, params=params)
+            resp = await client.get(OPEN_METEO_FORECAST_URL, params=params)
             resp.raise_for_status()
             daily = resp.json().get("daily", {})
 
@@ -164,7 +167,7 @@ async def fetch_open_meteo_weather() -> list[dict]:
 
 
 def analyze_net_mandi_opportunity(crop_code: str, harvest_quintals: float = 10.0) -> list[dict]:
-    """Pure-Python Net-in-Hand Profit calculator (zero pandas dependency so Vercel bundle stays tiny)."""
+    """Pure-Python Net-in-Hand Profit calculator across Maharashtra mandis."""
     res = (
         supabase.table("mandi_market_data")
         .select("*")
