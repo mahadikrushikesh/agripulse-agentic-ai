@@ -18,8 +18,13 @@ DEFAULT_HEADERS = {
     "Accept": "application/json",
 }
 
-AGMARKNET_RESOURCE_URL = "https://data.gov.in"
-OPEN_METEO_FORECAST_URL = "https://open-meteo.com"
+AGMARKNET_HOST = "api.data.gov.in"
+AGMARKNET_PATH = "/resource/9ef84268-d588-465a-a308-a864a43d0070"
+AGMARKNET_RESOURCE_URL = f"https://{AGMARKNET_HOST}{AGMARKNET_PATH}"
+
+OPEN_METEO_HOST = "api.open-meteo.com"
+OPEN_METEO_PATH = "/v1/forecast"
+OPEN_METEO_FORECAST_URL = f"https://{OPEN_METEO_HOST}{OPEN_METEO_PATH}"
 
 COMMODITY_MAP = {
     "Coriander(Leaves)": "KOTHIMBIR",
