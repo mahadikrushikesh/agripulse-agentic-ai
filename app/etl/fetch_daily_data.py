@@ -1,8 +1,7 @@
 import os
 import asyncio
-from datetime import datetime, date, timedelta
+from datetime import datetime
 import httpx
-import pandas as pd
 from dotenv import load_dotenv
 from supabase import create_client, Client
 
@@ -15,7 +14,11 @@ AGMARKNET_RESOURCE_ID = "9ef84268-d588-465a-a308-a864a61bc6a9"
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-# Mapping Agmarknet commodity names to our internal crop_code
+DEFAULT_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AgriPulseETL/1.0",
+    "Accept": "application/json",
+}
+
 COMMODITY_MAP = {
     "Coriander(Leaves)": "KOTHIMBIR",
     "Methi(Leaves)": "METHI",
@@ -26,7 +29,6 @@ COMMODITY_MAP = {
     "Green Chilli": "CHILLI",
 }
 
-# Target Maharashtra Mandis + Estimated Transport Cost/Quintal from Gardi (Khanapur, Sangli)
 TARGET_MARKETS = {
     "Vita": {"district": "Sangli", "transport_inr_qtl": 80},
     "Sangli": {"district": "Sangli", "transport_inr_qtl": 140},
@@ -35,7 +37,6 @@ TARGET_MARKETS = {
     "Mumbai": {"district": "Mumbai", "transport_inr_qtl": 450},
 }
 
-# Key Growing Belts to monitor for Weather Shocks (if rain/heat hits Nashik/Pune, Sangli prices rise)
 MONITORED_BELTS = [
     {"taluka": "Khanapur (Gardi)", "district": "Sangli", "lat": 17.27, "lon": 74.53},
     {"taluka": "Kadegaon", "district": "Sangli", "lat": 17.30, "lon": 74.33},
@@ -46,7 +47,7 @@ MONITORED_BELTS = [
 
 
 async def fetch_agmarknet_maharashtra() -> list[dict]:
-    """Fetches daily APMC mandi prices & arrival tonnage from data.gov.in."""
+    """Fetches daily APMC mandi prices & arrival tonnage from data.gov.in with WAF headers & deduplication."""
     if not DATA_GOV_API_KEY:
         print("DATA_GOV_API_KEY missing — skipping live Agmarknet fetch.")
         return []
@@ -55,34 +56,52 @@ async def fetch_agmarknet_maharashtra() -> list[dict]:
     params = {
         "api-key": DATA_GOV_API_KEY,
         "format": "json",
-        "limit": 1000,
-        "filters[state]": "Maharashtra",
+        "limit": 2000,
+        "filters[state.keyword]": "Maharashtra",
     }
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.get(url, params=params)
-        resp.raise_for_status()
-        records = resp.json().get("records", [])
+    records = []
+    async with httpx.AsyncClient(timeout=60.0, headers=DEFAULT_HEADERS) as client:
+        for attempt in range(1, 4):
+            try:
+                resp = await client.get(url, params=params)
+                resp.raise_for_status()
+                records = resp.json().get("records", [])
+                if not records:
+                    fallback_params = {**params}
+                    fallback_params.pop("filters[state.keyword]", None)
+                    fallback_params["filters[state]"] = "Maharashtra"
+                    resp = await client.get(url, params=fallback_params)
+                    resp.raise_for_status()
+                    records = resp.json().get("records", [])
+                break
+            except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
+                print(f"Agmarknet timeout on attempt {attempt}/3 ({exc}), retrying...")
+                await asyncio.sleep(3)
 
     cleaned_rows = []
     for r in records:
-        commodity_raw = r.get("commodity", "")
-        market_raw = r.get("market", "")
+        commodity_raw = (r.get("commodity") or "").strip()
+        market_raw = (r.get("market") or "").strip()
 
         crop_code = COMMODITY_MAP.get(commodity_raw)
         matched_market = next(
             (m for m in TARGET_MARKETS if m.lower() in market_raw.lower()), None
         )
-
         if not crop_code or not matched_market:
             continue
 
         try:
-            arrival_dt = datetime.strptime(r["arrival_date"], "%d/%m/%Y").strftime("%Y-%m-%d")
-            modal_price = float(r.get("modal_price", 0))
-            min_price = float(r.get("min_price", 0))
-            max_price = float(r.get("max_price", 0))
-            arrivals = float(r.get("arrivals_in_qtl", 0)) / 10.0  # Convert Quintals -> Tonnes
+            raw_dt = (r.get("arrival_date") or "").strip()
+            arrival_dt = (
+                datetime.strptime(raw_dt, "%d/%m/%Y").strftime("%Y-%m-%d")
+                if "/" in raw_dt
+                else raw_dt[:10]
+            )
+            modal_price = float(r.get("modal_price") or 0)
+            min_price = float(r.get("min_price") or 0)
+            max_price = float(r.get("max_price") or 0)
+            arrivals_qtl = float(r.get("arrivals_in_qtl") or 0)
         except (ValueError, KeyError):
             continue
 
@@ -95,29 +114,27 @@ async def fetch_agmarknet_maharashtra() -> list[dict]:
             "min_price_quintal": min_price,
             "max_price_quintal": max_price,
             "modal_price_quintal": modal_price,
-            "arrival_tonnes": round(arrivals, 2),
+            "arrival_tonnes": round(arrivals_qtl / 10.0, 2),
             "transport_cost_per_quintal": TARGET_MARKETS[matched_market]["transport_inr_qtl"],
         })
 
-    return cleaned_rows
+    deduped = {
+        (row["market_name"], row["crop_code"], row["price_date"]): row
+        for row in cleaned_rows
+    }
+    return list(deduped.values())
 
 
 async def fetch_open_meteo_weather() -> list[dict]:
-    """Fetches 7-day forecast + weather shock flags (unseasonal rain/heat/high humidity) via Open-Meteo."""
+    """Fetches 7-day forecast + weather shock flags via Open-Meteo with explicit headers."""
     weather_rows = []
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=30.0, headers=DEFAULT_HEADERS) as client:
         for belt in MONITORED_BELTS:
             url = "https://open-meteo.com"
             params = {
                 "latitude": belt["lat"],
                 "longitude": belt["lon"],
-                "daily": [
-                    "temperature_2m_max",
-                    "temperature_2m_min",
-                    "precipitation_sum",
-                    "wind_speed_10m_max",
-                    "relative_humidity_2m_mean",
-                ],
+                "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max,relative_humidity_2m_mean",
                 "timezone": "Asia/Kolkata",
                 "forecast_days": 7,
             }
@@ -125,14 +142,11 @@ async def fetch_open_meteo_weather() -> list[dict]:
             resp.raise_for_status()
             daily = resp.json().get("daily", {})
 
-            dates = daily.get("time", [])
-            for i, dt_str in enumerate(dates):
+            for i, dt_str in enumerate(daily.get("time", [])):
                 rain = daily["precipitation_sum"][i] or 0.0
                 t_max = daily["temperature_2m_max"][i] or 0.0
                 humidity = daily["relative_humidity_2m_mean"][i] or 0.0
                 wind = daily["wind_speed_10m_max"][i] or 0.0
-
-                # Flag weather shocks that damage leafy/vegetable supply & trigger price spikes
                 is_shock = (rain >= 15.0) or (t_max >= 39.0) or (humidity >= 85.0 and rain >= 5.0)
 
                 weather_rows.append({
@@ -150,35 +164,36 @@ async def fetch_open_meteo_weather() -> list[dict]:
     return weather_rows
 
 
-def analyze_net_mandi_opportunity(crop_code: str, harvest_quintals: float = 10.0) -> pd.DataFrame:
-    """Compares Net-in-Hand Profit across Vita, Sangli, Karad, and Pune after transport & 7% mandi fees."""
+def analyze_net_mandi_opportunity(crop_code: str, harvest_quintals: float = 10.0) -> list[dict]:
+    """Pure-Python Net-in-Hand Profit calculator (zero pandas dependency so Vercel bundle stays tiny)."""
     res = (
         supabase.table("mandi_market_data")
         .select("*")
-        .eq("crop_code", crop_code)
+        .eq("crop_code", crop_code.upper())
         .order("price_date", desc=True)
         .limit(50)
         .execute()
     )
     if not res.data:
-        return pd.DataFrame()
+        return []
 
-    df = pd.DataFrame(res.data)
-    latest_per_market = df.sort_values("price_date").groupby("market_name", as_index=False).last()
+    latest_by_market = {}
+    for row in res.data:
+        m = row["market_name"]
+        if m not in latest_by_market:
+            modal_qtl = float(row["modal_price_quintal"] or 0)
+            transport_qtl = float(row["transport_cost_per_quintal"] or 0)
+            net_qtl = (modal_qtl * 0.93) - transport_qtl
+            latest_by_market[m] = {
+                "market_name": m,
+                "price_date": row["price_date"],
+                "modal_price_quintal": modal_qtl,
+                "arrival_tonnes": row["arrival_tonnes"],
+                "net_rate_per_kg": round(net_qtl / 100.0, 2),
+                "est_total_payout_inr": round(net_qtl * harvest_quintals, 0),
+            }
 
-    # Deduct 7% mandi commission/hamali + transport per quintal
-    latest_per_market["net_rate_per_qtl"] = (
-        latest_per_market["modal_price_quintal"] * 0.93
-        - latest_per_market["transport_cost_per_quintal"]
-    )
-    latest_per_market["net_rate_per_kg"] = (latest_per_market["net_rate_per_qtl"] / 100.0).round(2)
-    latest_per_market["est_total_payout_inr"] = (
-        latest_per_market["net_rate_per_qtl"] * harvest_quintals
-    ).round(0)
-
-    return latest_per_market[
-        ["market_name", "price_date", "modal_price_quintal", "arrival_tonnes", "net_rate_per_kg", "est_total_payout_inr"]
-    ].sort_values("net_rate_per_kg", ascending=False)
+    return sorted(latest_by_market.values(), key=lambda x: x["net_rate_per_kg"], reverse=True)
 
 
 async def run_daily_etl():
@@ -190,6 +205,8 @@ async def run_daily_etl():
             mandi_rows, on_conflict="market_name,crop_code,price_date"
         ).execute()
         print(f"Upserted {len(mandi_rows)} mandi price records.")
+    else:
+        print("No matching mandi records returned today.")
 
     weather_rows = await fetch_open_meteo_weather()
     if weather_rows:
@@ -198,11 +215,11 @@ async def run_daily_etl():
         ).execute()
         print(f"Upserted {len(weather_rows)} weather forecast records.")
 
-    # Quick check on Kothimbir net realization across mandis
     summary = analyze_net_mandi_opportunity("KOTHIMBIR", harvest_quintals=5.0)
-    if not summary.empty:
+    if summary:
         print("\n--- Net-in-Hand Mandi Comparison (Kothimbir) ---")
-        print(summary.to_string(index=False))
+        for item in summary:
+            print(item)
 
 
 if __name__ == "__main__":
