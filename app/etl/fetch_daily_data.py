@@ -11,6 +11,7 @@ load_dotenv()
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
 DATA_GOV_API_KEY = os.getenv("DATA_GOV_API_KEY")
+AGMARKNET_RESOURCE_ID = "9ef84268-d588-465a-a308-a864a61bc6a9"
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
@@ -50,7 +51,7 @@ async def fetch_agmarknet_maharashtra() -> list[dict]:
         print("DATA_GOV_API_KEY missing — skipping live Agmarknet fetch.")
         return []
 
-    url = "https://data.gov.in"
+    url = f"https://api.data.gov.in/resource/{AGMARKNET_RESOURCE_ID}"
     params = {
         "api-key": DATA_GOV_API_KEY,
         "format": "json",
