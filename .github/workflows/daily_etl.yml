@@ -6,6 +6,7 @@ on:
 
 jobs:
   run-etl:
+    environment: AgriTechEnvironments # replace with your environment's exact name
     runs-on: ubuntu-24.04
     permissions:
       contents: read
