@@ -44,6 +44,16 @@ class HarvestListingCreate(BaseModel):
     expected_min_rate_kg: float
 
 
+@app.get("/")
+def root():
+    return {
+        "service": "AgriPulse AI",
+        "status": "live",
+        "docs": "/docs",
+        "health": "/health",
+    }
+
+
 @app.get("/health")
 def health_check():
     return {"status": "healthy", "service": "AgriPulse Agentic AI"}
