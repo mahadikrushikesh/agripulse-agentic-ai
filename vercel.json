@@ -1,5 +1,14 @@
 {
+  "$schema": "https://vercel.sh",
+  "functions": {
+    "app/main.py": {
+      "maxDuration": 60
+    }
+  },
   "rewrites": [
-    { "source": "/(.*)", "destination": "/app/main.py" }
+    {
+      "source": "/(.*)",
+      "destination": "/app/main.py"
+    }
   ]
 }

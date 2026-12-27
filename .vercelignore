@@ -1,0 +1,10 @@
+venv/
+agrivenv/
+.venv/
+notebooks/
+tests/
+sql/
+.github/
+__pycache__/
+*.pyc
+.env
