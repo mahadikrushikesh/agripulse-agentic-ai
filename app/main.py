@@ -1,6 +1,8 @@
 import os
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+import traceback
+from fastapi import Request, FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from typing import Optional
 
@@ -10,6 +12,7 @@ from app.agents.orchestrator import (
     supabase,
 )
 from app.etl.fetch_daily_data import analyze_net_mandi_opportunity
+
 
 app = FastAPI(
     title="AgriPulse AI — Grounded Multi-Agent Agri-Tech API",
@@ -24,6 +27,21 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    tb = traceback.format_exc()
+    print(f"ERROR on {request.url.path}:\n{tb}")
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": str(exc),
+            "type": type(exc).__name__,
+            "path": request.url.path,
+            "traceback": tb.splitlines()[-5:],
+        },
+    )
 
 
 class AgentChatRequest(BaseModel):
